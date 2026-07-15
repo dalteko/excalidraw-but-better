@@ -1,0 +1,5 @@
+# runtime state (SQLite, site content, dev email outbox)
+data/
+# local secrets — copy .env.example instead
+.env
+node_modules/
