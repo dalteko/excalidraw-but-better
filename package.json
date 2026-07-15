@@ -1,19 +1,15 @@
 {
-  "name": "intent-diagram",
+  "name": "port3000",
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "description": "port3000 — a better localhost. Infrastructure your AI can use the moment it finds it. No signup, ever.",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview"
+    "start": "node --experimental-sqlite server.js",
+    "dev": "node --experimental-sqlite --watch server.js",
+    "test": "node --experimental-sqlite test/e2e.mjs"
   },
-  "dependencies": {
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0"
-  },
-  "devDependencies": {
-    "@vitejs/plugin-react": "^4.2.1",
-    "vite": "^7.3.1"
+  "engines": {
+    "node": ">=22.5.0"
   }
 }
