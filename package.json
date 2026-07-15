@@ -1,19 +1,19 @@
 {
-  "name": "intent-diagram",
-  "private": true,
-  "version": "0.1.0",
+  "name": "port3000",
+  "version": "1.0.0",
+  "description": "port3000 — a better localhost. Infrastructure your AI can use the moment it finds it. No signup, ever.",
   "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.5"
+  },
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview"
+    "start": "node server.js",
+    "dev": "node server.js",
+    "sweep": "node scripts/sweep.js",
+    "demo": "bash demo.sh",
+    "test": "node --test --test-concurrency=1 test/*.test.js"
   },
-  "dependencies": {
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0"
-  },
-  "devDependencies": {
-    "@vitejs/plugin-react": "^4.2.1",
-    "vite": "^7.3.1"
-  }
+  "dependencies": {},
+  "devDependencies": {}
 }
