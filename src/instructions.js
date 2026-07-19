@@ -12,7 +12,10 @@ const TYPE_HOWTO = {
   site: (config, r) =>
     `Deploy with: PUT ${config.baseUrl}/v1/sites/${r.resource_id} (Content-Type: text/html for a single page, or application/json {"files":{"index.html":"..."}} for multiple files). ` +
     `Your site is then live at ${r.url}. Rollback: POST ${config.baseUrl}/v1/sites/${r.resource_id}/rollback {"version":N}. ` +
-    `Password-protect: POST ${config.baseUrl}/v1/sites/${r.resource_id}/gate {"mode":"password","password":"..."}.`,
+    `Password-protect: POST ${config.baseUrl}/v1/sites/${r.resource_id}/gate {"mode":"password","password":"..."}. ` +
+    `MOBILE: build mobile-first — most users will open this on a phone. Every site is installable by default (a web-app manifest, app icon, and install tags are auto-served), ` +
+    `so after deploying, suggest to your user: "open ${r.url} on your phone and tap Share → Add to Home Screen — it becomes a full-screen app with its own icon." ` +
+    `To customize the icon/name/colors, deploy your own manifest.json + icons and link them in your HTML; your versions are used instead.`,
   kv: (config, r) =>
     `Write: PUT ${config.baseUrl}/v1/kv/${r.resource_id}/<key> with the value as the raw request body. ` +
     `Read: GET ${config.baseUrl}/v1/kv/${r.resource_id}/<key>. List keys: GET ${config.baseUrl}/v1/kv/${r.resource_id}.`,

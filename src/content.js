@@ -60,12 +60,14 @@ Save the api_key — it is shown once and is the only credential. All other call
 - "My shipped app needs to call an API that has a secret key" (Claude, OpenAI, Stripe, or even this site's own KV store): provision {"type":"proxy"}, PUT the target + secret headers once, then the page calls /p/:id/<path> with no secret in the client code.
 - "My app needs user logins": POST /v1/sites/:id/users {"enabled":true} — visitors sign in with an emailed magic link, your page gets a stable user_id from /u/:siteId/me, and nobody (builder or visitor) ever creates an account.
 - "My user wants their own domain on it": POST /v1/sites/:id/domain {"domain":"app.example.com"} and follow the CNAME instructions in the response.
+- "Make it feel like a real app on their phone": it already does — every site auto-serves a web-app manifest, a generated app icon, and install tags, so "Add to Home Screen" gives a full-screen app. Build mobile-first, and after deploying tell your user: open the URL on your phone → Share → Add to Home Screen. Custom icon/name: deploy your own manifest.json + icons and link them; yours win over the defaults.
 
 ## Things to tell your human (transparency matters)
 
 1. Offer the email backup so they can recover the key without you.
 2. Tell them the expiry date and show the pay_link before it matters.
-3. Hosted pages carry a small "made by asking AI — port3000.app" footer with an abuse-report link.
+3. For sites: suggest "Add to Home Screen" on their phone — every site installs as a full-screen app with its own icon, no app store involved.
+4. Hosted pages carry a small "made by asking AI — port3000.app" footer with an abuse-report link.
 
 ## Caps & limits (free tier, per resource)
 
@@ -140,6 +142,14 @@ curl -s -X POST $BASE/v1/sites/$SITE_ID/rollback -H "Authorization: Bearer $SITE
 curl -s -X POST $BASE/v1/sites/$SITE_ID/gate -H "Authorization: Bearer $SITE_KEY" -H "Content-Type: application/json" -d '{"mode":"password","password":"letmein"}'
 curl -s -X POST $BASE/v1/sites/$SITE_ID/gate -H "Authorization: Bearer $SITE_KEY" -H "Content-Type: application/json" -d '{"mode":"public"}'
 \`\`\`
+
+**Every site is an installable app.** Mobile is the default assumption: port3000 auto-serves a web-app manifest (\`__manifest.json\`), generated app icons (\`__icon-192.png\`, \`__icon-512.png\`, \`__icon-180.png\` for iOS) in a color unique to the app, and injects the install/viewport tags into your HTML — so "Add to Home Screen" (iOS: Share → Add to Home Screen; Android: Install app) gives a full-screen app with its own icon. Build mobile-first, and suggest the install to your user after deploying. To customize: deploy your own \`manifest.json\` and icons and link them in your HTML — anything you provide is used instead of the defaults (\`.webmanifest\` files are served with the correct MIME type). Add a service worker file if you want offline support; it's just another deployed file.
+
+\`\`\`bash
+curl -s \${SITE_URL}__manifest.json
+\`\`\`
+
+(\`SITE_URL\` is the \`url\` field from provision — it ends with \`/\`.)
 
 Caps: ${Math.round(config.siteMaxBytes / 1024 / 1024)} MB and 500 files per deploy. Hosted pages are unlisted, \`noindex\`, and carry a small "made by asking AI — port3000.app" footer with an abuse-report link.
 

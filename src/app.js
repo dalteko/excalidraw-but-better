@@ -15,6 +15,7 @@ import {
   hashKey, keyMatches, hashPassword, passwordMatches,
 } from './keys.js';
 import { validateTarget, forward, redactHeaders } from './proxy.js';
+import { renderIcon, buildManifest, extractTitle, injectPwaTags, slugColor } from './pwa.js';
 import {
   ApiError, sendError, noKey, wrongKey, notFound, expired as expiredError,
   badRequest, tooLarge, rateLimited,
@@ -44,6 +45,7 @@ const MIME = {
   css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8',
   mjs: 'text/javascript; charset=utf-8', json: 'application/json',
   txt: 'text/plain; charset=utf-8', md: 'text/markdown; charset=utf-8',
+  webmanifest: 'application/manifest+json',
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
   svg: 'image/svg+xml', ico: 'image/x-icon', webp: 'image/webp',
   woff2: 'font/woff2', wasm: 'application/wasm', pdf: 'application/pdf',
@@ -224,7 +226,8 @@ export function createApp({ config, db, stripe, email }) {
       url: siteUrl(config, resource.slug),
       files: Object.keys(files),
       bytes,
-      message: `Deployed version ${version}. The site is live at ${siteUrl(config, resource.slug)} — every deploy is an immutable snapshot; roll back any time with POST ${B}/v1/sites/${resource.resource_id}/rollback {"version":N}.`,
+      message: `Deployed version ${version}. The site is live at ${siteUrl(config, resource.slug)} — every deploy is an immutable snapshot; roll back any time with POST ${B}/v1/sites/${resource.resource_id}/rollback {"version":N}. ` +
+        `It's installable: suggest your user open it on their phone and tap Share → Add to Home Screen for a full-screen app with its own icon.`,
     });
   });
 
@@ -822,6 +825,22 @@ export function createApp({ config, db, stripe, email }) {
         `<p>This site exists but has no content yet. Its owner can deploy with <code>PUT ${B}/v1/sites/:id</code>.</p>`));
     }
 
+    // PWA-by-default: reserved endpoints served for every site (before the
+    // gate — icons/manifest carry only the slug, its color, and the title).
+    const basePath = hostMode ? '' : `/s/${slug}`;
+    const cleanForPwa = path.replace(/^\/+/, '');
+    const iconMatch = /^__icon-(180|192|512)\.png$/.exec(cleanForPwa);
+    if (iconMatch) {
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+      return res.end(renderIcon(slug, Number(iconMatch[1])));
+    }
+    if (cleanForPwa === '__manifest.json') {
+      const row = db.prepare('SELECT files FROM site_versions WHERE resource_id = ? AND version = ?')
+        .get(resource.resource_id, resource.current_version);
+      const title = resource.gate_mode === 'password' ? null : extractTitle(JSON.parse(row.files));
+      return sendJson(res, 200, buildManifest(slug, title, basePath, slugColor(slug).hex));
+    }
+
     // Password gate (state lives on the resource, so it survives deploys).
     if (resource.gate_mode === 'password') {
       const unlockPath = hostMode ? '/__unlock' : `/s/${slug}/__unlock`;
@@ -868,8 +887,12 @@ export function createApp({ config, db, stripe, email }) {
       return res.end(Buffer.from(file.c, 'base64'));
     }
     let content = file.c;
-    // Attribution + abuse-report footer on every hosted HTML page.
-    if (mime.startsWith('text/html')) content = injectFooter(content, B);
+    if (mime.startsWith('text/html')) {
+      // Attribution + abuse-report footer, then the install/mobile tags
+      // (each injected only if the page doesn't bring its own).
+      content = injectFooter(content, B);
+      content = injectPwaTags(content, basePath, slugColor(slug).hex);
+    }
     res.writeHead(200, { 'Content-Type': mime, 'X-Robots-Tag': 'noindex' });
     return res.end(content);
   }

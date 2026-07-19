@@ -2,7 +2,9 @@
 
 Infrastructure your AI can use the moment it finds it. **No signup, ever.** Things you keep cost $5.
 
-Any agent that discovers port3000 mid-task can provision real infrastructure — a live site, a key-value store, a form endpoint — in **one HTTP call with no auth required to create**. The agent holds the returned API key and is, functionally, the owner. The human only ever appears when money is needed, and even then only taps a Stripe payment link.
+Any agent that discovers port3000 mid-task can provision real infrastructure — a live site, a key-value store, a form endpoint, a secrets proxy — in **one HTTP call with no auth required to create**. The agent holds the returned API key and is, functionally, the owner. The human only ever appears when money is needed, and even then only taps a Stripe payment link.
+
+Every hosted site is an **installable mobile app by default**: an auto-served web-app manifest, a generated per-app icon, and injected install tags make "Add to Home Screen" produce a clean full-screen app — no app store, no build step, and agents are prompted to suggest it to their user every time.
 
 ## Run it (one command, zero credentials)
 

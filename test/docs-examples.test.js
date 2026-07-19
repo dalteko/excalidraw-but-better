@@ -31,7 +31,7 @@ test('every curl example in docs.md runs successfully against a live server', as
       ...process.env,
       BASE: s.base,
       KV_ID: kv.resource_id, KV_KEY: kv.api_key,
-      SITE_ID: site.resource_id, SITE_KEY: site.api_key,
+      SITE_ID: site.resource_id, SITE_KEY: site.api_key, SITE_URL: site.url,
       FORM_ID: form.resource_id, FORM_KEY: form.api_key,
       PROXY_ID: proxy.resource_id, PROXY_KEY: proxy.api_key,
     };
