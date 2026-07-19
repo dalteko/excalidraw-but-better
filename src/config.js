@@ -40,6 +40,25 @@ export function loadConfig(env = process.env) {
     recoverPerHourPerIp: int(env.RECOVER_RATE_LIMIT_PER_HOUR, 10),
     formPostsPerMinutePerIp: int(env.FORM_RATE_LIMIT_PER_MINUTE, 60),
 
+    // Tier 2: secrets proxy.
+    proxyCallsPerMinute: int(env.PROXY_RATE_LIMIT_PER_MINUTE, 60),
+    proxyMaxRequestBytes: int(env.PROXY_MAX_REQUEST_BYTES, 1024 * 1024),
+    proxyMaxResponseBytes: int(env.PROXY_MAX_RESPONSE_BYTES, 5 * 1024 * 1024),
+    proxyTimeoutMs: int(env.PROXY_TIMEOUT_MS, 20_000),
+    // SSRF guard: whether proxy targets may resolve to private/loopback
+    // addresses. Defaults open in dev mode (no Stripe key — local upstreams
+    // are the point) and closed in live mode; the env var overrides either
+    // way ('1' allows, '0' refuses).
+    proxyAllowPrivateTargets: env.PROXY_ALLOW_PRIVATE_TARGETS !== undefined
+      ? env.PROXY_ALLOW_PRIVATE_TARGETS === '1'
+      : !env.STRIPE_SECRET_KEY,
+
+    // Tier 2: end-user auth.
+    loginPerHourPerIp: int(env.LOGIN_RATE_LIMIT_PER_HOUR, 30),
+    usersMaxPerSite: int(env.USERS_MAX_PER_SITE, 1000),
+    loginLinkTtlSeconds: int(env.LOGIN_LINK_TTL_SECONDS, 15 * 60),
+    sessionTtlSeconds: int(env.SESSION_TTL_SECONDS, 30 * 24 * 3600),
+
     // Operator access. Admin endpoints are disabled unless a token is set.
     adminToken: env.ADMIN_TOKEN || null,
 

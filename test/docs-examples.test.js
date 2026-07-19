@@ -14,21 +14,26 @@ import { startServer, api, provision } from './helpers.js';
 const run = promisify(execFile);
 
 test('every curl example in docs.md runs successfully against a live server', async () => {
-  const s = await startServer();
+  // The docs' proxy example targets this server's own KV API — a loopback
+  // address locally — so the SSRF guard is relaxed exactly as `npm start`'s
+  // dev mode documents.
+  const s = await startServer({ PROXY_ALLOW_PRIVATE_TARGETS: '1' });
   try {
     const docs = (await api(s.base, 'GET', '/docs.md')).text;
     const blocks = [...docs.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]);
-    assert.ok(blocks.length >= 8, `expected a real set of examples, found ${blocks.length}`);
+    assert.ok(blocks.length >= 11, `expected a real set of examples, found ${blocks.length}`);
 
     const kv = await provision(s.base, 'kv');
     const site = await provision(s.base, 'site');
     const form = await provision(s.base, 'form');
+    const proxy = await provision(s.base, 'proxy');
     const env = {
       ...process.env,
       BASE: s.base,
       KV_ID: kv.resource_id, KV_KEY: kv.api_key,
       SITE_ID: site.resource_id, SITE_KEY: site.api_key,
       FORM_ID: form.resource_id, FORM_KEY: form.api_key,
+      PROXY_ID: proxy.resource_id, PROXY_KEY: proxy.api_key,
     };
 
     for (const [i, block] of blocks.entries()) {

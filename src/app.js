@@ -7,12 +7,14 @@ import { createHash } from 'node:crypto';
 
 import { siteUrl } from './config.js';
 import {
-  getResource, getResourceBySlug, effectiveExpiry, isExpired,
+  getResource, getResourceBySlug, getResourceByDomain, effectiveExpiry, isExpired,
 } from './db.js';
 import {
   generateApiKey, generateResourceId, generateToken, generateSlug,
+  generateUserToken, generateUserId,
   hashKey, keyMatches, hashPassword, passwordMatches,
 } from './keys.js';
+import { validateTarget, forward, redactHeaders } from './proxy.js';
 import {
   ApiError, sendError, noKey, wrongKey, notFound, expired as expiredError,
   badRequest, tooLarge, rateLimited,
@@ -86,6 +88,7 @@ export function createApp({ config, db, stripe, email }) {
   function resourceUrl(resource) {
     if (resource.type === 'site') return siteUrl(config, resource.slug);
     if (resource.type === 'kv') return `${B}/v1/kv/${resource.resource_id}`;
+    if (resource.type === 'proxy') return `${B}/p/${resource.resource_id}`;
     return `${B}/f/${resource.resource_id}`;
   }
 
@@ -102,8 +105,8 @@ export function createApp({ config, db, stripe, email }) {
     const buf = await readBody(req, 4096, B);
     const body = buf.length ? parseJson(buf, B) : {};
     const type = body.type;
-    if (!['site', 'kv', 'form'].includes(type)) {
-      throw badRequest(B, `Provision needs a JSON body like {"type":"site"} — valid types are "site" (deploy pages/apps to a URL), "kv" (key-value data store), and "form" (submission/webhook receiver).`);
+    if (!['site', 'kv', 'form', 'proxy'].includes(type)) {
+      throw badRequest(B, `Provision needs a JSON body like {"type":"site"} — valid types are "site" (deploy pages/apps to a URL), "kv" (key-value data store), "form" (submission/webhook receiver), and "proxy" (call secret-keyed APIs from shipped pages without exposing the secret).`);
     }
 
     let slug = null;
@@ -353,6 +356,236 @@ export function createApp({ config, db, stripe, email }) {
     }
   });
 
+  // ---------- proxy (Tier 2): store a secret, proxy calls to it ----------
+
+  router.put('/v1/proxy/:id', async (req, res) => {
+    const resource = requireAuth(req, req.params.id, { type: 'proxy' });
+    const body = parseJson(await readBody(req, 16 * 1024, B), B);
+    if (typeof body.target !== 'string') {
+      throw badRequest(B, `Proxy config needs {"target":"https://api.example.com"} — the upstream base URL — plus optional "headers" (secret headers to inject) and "allowed_origins" (browser Origin allow-list).`);
+    }
+    const target = await validateTarget(body.target, config, B);
+    const headers = body.headers ?? {};
+    if (typeof headers !== 'object' || Array.isArray(headers)
+      || Object.entries(headers).some(([k, v]) => typeof v !== 'string' || !/^[\w-]+$/.test(k))) {
+      throw badRequest(B, `"headers" must be an object of header-name → string-value pairs, e.g. {"Authorization":"Bearer sk-..."}.`);
+    }
+    if (body.allowed_origins !== undefined && (!Array.isArray(body.allowed_origins)
+      || body.allowed_origins.some((o) => typeof o !== 'string'))) {
+      throw badRequest(B, `"allowed_origins" must be an array of origin strings, e.g. ["https://my-app.port3000.app"].`);
+    }
+    db.prepare('UPDATE resources SET proxy_target = ?, proxy_headers = ?, proxy_origins = ? WHERE resource_id = ?')
+      .run(target, JSON.stringify(headers), body.allowed_origins ? JSON.stringify(body.allowed_origins) : null, resource.resource_id);
+    sendJson(res, 200, {
+      resource_id: resource.resource_id,
+      target,
+      headers: redactHeaders(JSON.stringify(headers)),
+      allowed_origins: body.allowed_origins ?? null,
+      url: `${B}/p/${resource.resource_id}`,
+      message: `Proxy configured. Shipped pages can now call ${B}/p/${resource.resource_id}/<path> with no secret — the configured headers are injected server-side on every call. Secrets are write-only: replace them with another PUT, but they are never returned.`,
+    });
+  });
+
+  router.get('/v1/proxy/:id', async (req, res) => {
+    const resource = requireAuth(req, req.params.id, { type: 'proxy' });
+    sendJson(res, 200, {
+      resource_id: resource.resource_id,
+      configured: Boolean(resource.proxy_target),
+      target: resource.proxy_target,
+      headers: redactHeaders(resource.proxy_headers),
+      allowed_origins: resource.proxy_origins ? JSON.parse(resource.proxy_origins) : null,
+      url: `${B}/p/${resource.resource_id}`,
+      message: resource.proxy_target
+        ? `Calls to ${B}/p/${resource.resource_id}/<path> forward to ${resource.proxy_target} with the configured headers injected.`
+        : `Not configured yet — PUT ${B}/v1/proxy/${resource.resource_id} with {"target":"...","headers":{...}}.`,
+    });
+  });
+
+  // Public forwarder — any method, any sub-path. Dispatched from handle().
+  async function handleProxyCall(req, res, id, subPath, query) {
+    const resource = getResource(db, id);
+    if (!resource || resource.type !== 'proxy') throw notFound(B, 'proxy');
+    if (resource.takedown) throw new ApiError(403, 'taken_down', `This proxy was disabled by the port3000 operators. See ${B}/abuse.`);
+    if (isExpired(resource)) throw expiredError(B, resource);
+    if (!limiter.allow(`proxy:${id}`, config.proxyCallsPerMinute, 60_000)
+      || !limiter.allow(`proxyip:${clientIp(req)}`, config.proxyCallsPerMinute, 60_000)) {
+      throw rateLimited(B, `This proxy has exceeded ${config.proxyCallsPerMinute} calls per minute.`);
+    }
+    const body = await readBody(req, config.proxyMaxRequestBytes, B);
+    await forward(req, res, resource, subPath, query, body, config, B);
+  }
+
+  // ---------- end-user auth (Tier 2): magic-link login for builders' apps ----------
+
+  router.post('/v1/sites/:id/users', async (req, res) => {
+    const resource = requireAuth(req, req.params.id, { type: 'site' });
+    const body = parseJson(await readBody(req, 4096, B), B);
+    if (typeof body.enabled !== 'boolean') {
+      throw badRequest(B, `Toggle end-user auth with {"enabled":true} or {"enabled":false}.`);
+    }
+    db.prepare('UPDATE resources SET users_enabled = ? WHERE resource_id = ?')
+      .run(body.enabled ? 1 : 0, resource.resource_id);
+    const loginUrl = `${B}/u/${resource.resource_id}/login`;
+    sendJson(res, 200, {
+      resource_id: resource.resource_id,
+      users_enabled: body.enabled,
+      login_url: loginUrl,
+      message: body.enabled
+        ? `End-user auth is on. Your page's JS: 1) POST ${loginUrl} {"email":"visitor@example.com"} — they get a magic link by email; ` +
+          `2) the link redirects back to the site with #p3_token=ut_... in the URL fragment; ` +
+          `3) call GET ${B}/u/${resource.resource_id}/me with "Authorization: Bearer <that token>" to get {user_id, email}; ` +
+          `4) key your KV data by user_id. End users never create accounts — the magic link is the whole login.`
+        : `End-user auth is off. Existing sessions stop working; user records are kept and revive if you re-enable.`,
+    });
+  });
+
+  router.get('/v1/sites/:id/users', async (req, res) => {
+    const resource = requireAuth(req, req.params.id, { type: 'site' });
+    const rows = db.prepare('SELECT user_id, email, created_at FROM users WHERE site_id = ? ORDER BY created_at').all(resource.resource_id);
+    sendJson(res, 200, {
+      resource_id: resource.resource_id,
+      users_enabled: Boolean(resource.users_enabled),
+      count: rows.length,
+      users: rows.map((u) => ({ user_id: u.user_id, email: u.email, created_at: iso(u.created_at) })),
+    });
+  });
+
+  // The site's own public auth surface. requireUsersSite() guards all three.
+  function requireUsersSite(id) {
+    const resource = getResource(db, id);
+    if (!resource || resource.type !== 'site') throw notFound(B, 'site');
+    if (resource.takedown) throw new ApiError(403, 'taken_down', `This site was disabled by the port3000 operators. See ${B}/abuse.`);
+    if (isExpired(resource)) throw expiredError(B, resource);
+    if (!resource.users_enabled) {
+      throw new ApiError(409, 'users_not_enabled',
+        `End-user auth is not enabled on this site. Its owner can enable it with POST ${B}/v1/sites/${id}/users {"enabled":true} (authenticated with the site's API key).`);
+    }
+    return resource;
+  }
+
+  router.post('/u/:id/login', async (req, res) => {
+    const resource = requireUsersSite(req.params.id);
+    if (!limiter.allow(`login:${clientIp(req)}`, config.loginPerHourPerIp, 3600_000)) {
+      throw rateLimited(B, `Too many login requests from this IP (cap: ${config.loginPerHourPerIp}/hour).`);
+    }
+    const body = parseJson(await readBody(req, 4096, B), B);
+    const address = String(body.email ?? '').trim().toLowerCase();
+    if (!EMAIL_RE.test(address)) {
+      throw badRequest(B, `Login needs {"email":"person@example.com"} — the visitor's address to send the magic link to.`);
+    }
+    const isExistingUser = db.prepare('SELECT 1 AS x FROM users WHERE site_id = ? AND email = ?').get(resource.resource_id, address);
+    const { n } = db.prepare('SELECT COUNT(*) AS n FROM users WHERE site_id = ?').get(resource.resource_id);
+    if (!isExistingUser && n >= config.usersMaxPerSite) {
+      throw tooLarge(B, `This site has reached its ${config.usersMaxPerSite}-user cap, so new sign-ins are paused. Existing users can still log in.`);
+    }
+    const raw = generateToken();
+    const now = Date.now();
+    db.prepare('INSERT INTO user_tokens (token_hash, site_id, email, purpose, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(hashKey(raw), resource.resource_id, address, 'login', now, now + config.loginLinkTtlSeconds * 1000);
+    await email.send({
+      to: address,
+      subject: `Sign in to ${resource.slug}`,
+      text:
+        `Tap to sign in:\n\n${B}/u/${resource.resource_id}/verify/${raw}\n\n` +
+        `This signs you in to the site "${resource.slug}". The link works once and expires in ` +
+        `${Math.round(config.loginLinkTtlSeconds / 60)} minutes. If you didn't request this, ignore this email.\n`,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      message: `If that address is valid, a sign-in link is on its way to it. After the visitor taps it, they land back on the site with #p3_token=... — read it from location.hash and call GET ${B}/u/${resource.resource_id}/me with it as a Bearer token.`,
+    });
+  });
+
+  router.get('/u/:id/verify/:token', async (req, res) => {
+    const resource = requireUsersSite(req.params.id);
+    const now = Date.now();
+    const row = db.prepare("SELECT * FROM user_tokens WHERE token_hash = ? AND site_id = ? AND purpose = 'login'")
+      .get(hashKey(req.params.token), resource.resource_id);
+    if (!row || row.used || now > row.expires_at) {
+      return sendHtml(res, 410, pages.linkInvalidPage(B));
+    }
+    db.prepare('UPDATE user_tokens SET used = 1 WHERE token_hash = ?').run(row.token_hash);
+
+    let user = db.prepare('SELECT * FROM users WHERE site_id = ? AND email = ?').get(resource.resource_id, row.email);
+    if (!user) {
+      user = { site_id: resource.resource_id, user_id: generateUserId(), email: row.email, created_at: now };
+      db.prepare('INSERT INTO users (site_id, user_id, email, created_at) VALUES (?, ?, ?, ?)')
+        .run(user.site_id, user.user_id, user.email, user.created_at);
+    }
+    const session = generateUserToken();
+    db.prepare('INSERT INTO user_tokens (token_hash, site_id, user_id, email, purpose, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(hashKey(session), resource.resource_id, user.user_id, user.email, 'session', now, now + config.sessionTtlSeconds * 1000);
+
+    if (wantsHtml(req)) {
+      res.writeHead(302, { Location: `${siteUrl(config, resource.slug)}#p3_token=${session}` });
+      return res.end();
+    }
+    sendJson(res, 200, {
+      user_id: user.user_id,
+      email: user.email,
+      token: session,
+      message: `Signed in. Use "Authorization: Bearer ${session}" on GET ${B}/u/${resource.resource_id}/me. The token lasts ${Math.round(config.sessionTtlSeconds / 86400)} days.`,
+    });
+  });
+
+  router.get('/u/:id/me', async (req, res) => {
+    const resource = requireUsersSite(req.params.id);
+    const token = bearerKey(req);
+    if (!token) {
+      throw new ApiError(401, 'no_user_token',
+        `No session token. Send "Authorization: Bearer ut_..." (from the #p3_token fragment after a magic-link sign-in). ` +
+        `To start a sign-in: POST ${B}/u/${resource.resource_id}/login {"email":"..."}.`);
+    }
+    const now = Date.now();
+    const row = db.prepare("SELECT * FROM user_tokens WHERE token_hash = ? AND site_id = ? AND purpose = 'session'")
+      .get(hashKey(token), resource.resource_id);
+    if (!row || now > row.expires_at) {
+      throw new ApiError(401, 'session_invalid',
+        `That session token is invalid or expired. Sign in again: POST ${B}/u/${resource.resource_id}/login {"email":"..."} sends a fresh magic link.`);
+    }
+    sendJson(res, 200, { user_id: row.user_id, email: row.email, expires_at: iso(row.expires_at) });
+  });
+
+  // ---------- custom domains (Tier 2) ----------
+
+  const DOMAIN_RE = /^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
+
+  router.post('/v1/sites/:id/domain', async (req, res) => {
+    const resource = requireAuth(req, req.params.id, { type: 'site' });
+    const body = parseJson(await readBody(req, 4096, B), B);
+    if (body.domain === null) {
+      db.prepare('UPDATE resources SET custom_domain = NULL WHERE resource_id = ?').run(resource.resource_id);
+      return sendJson(res, 200, {
+        resource_id: resource.resource_id,
+        custom_domain: null,
+        message: `Custom domain detached. The site remains live at ${siteUrl(config, resource.slug)}.`,
+      });
+    }
+    const domain = String(body.domain ?? '').trim().toLowerCase();
+    if (!DOMAIN_RE.test(domain)) {
+      throw badRequest(B, `"${body.domain}" is not a valid hostname. Send {"domain":"app.example.com"} (or {"domain":null} to detach).`);
+    }
+    if (config.siteDomain && (domain === config.siteDomain || domain.endsWith(`.${config.siteDomain}`))) {
+      throw badRequest(B, `"${domain}" is on the platform's own domain — custom domains must be a domain you control, like "app.example.com".`);
+    }
+    const taken = getResourceByDomain(db, domain);
+    if (taken && taken.resource_id !== resource.resource_id) {
+      throw new ApiError(409, 'domain_taken',
+        `"${domain}" is already attached to another resource. If you own the domain and believe this is squatting, contact ${B}/abuse.`);
+    }
+    db.prepare('UPDATE resources SET custom_domain = ? WHERE resource_id = ?').run(domain, resource.resource_id);
+    const cnameTarget = config.siteDomain ? `${resource.slug}.${config.siteDomain}` : new URL(B).host;
+    sendJson(res, 200, {
+      resource_id: resource.resource_id,
+      custom_domain: domain,
+      message:
+        `Attached. Two steps for the domain's owner: 1) add a DNS record — CNAME ${domain} → ${cnameTarget} ` +
+        `(apex domains: use your DNS host's ALIAS/ANAME or an A record to the platform IP); ` +
+        `2) TLS — on the recommended host, run: fly certs add ${domain} (see DEPLOYMENT.md). ` +
+        `Once DNS propagates, the site serves at https://${domain}/ as well as ${siteUrl(config, resource.slug)}.`,
+    });
+  });
+
   // ---------- resources: status, backup, recovery ----------
 
   router.get('/v1/resources/:id', async (req, res) => {
@@ -371,9 +604,15 @@ export function createApp({ config, db, stripe, email }) {
     };
     if (resource.type === 'site') {
       out.gate = resource.gate_mode;
+      out.users_enabled = Boolean(resource.users_enabled);
+      out.custom_domain = resource.custom_domain;
       out.versions = db.prepare('SELECT version, created_at, bytes FROM site_versions WHERE resource_id = ? ORDER BY version')
         .all(resource.resource_id)
         .map((v) => ({ version: v.version, created_at: iso(v.created_at), bytes: v.bytes, current: v.version === resource.current_version }));
+    }
+    if (resource.type === 'proxy') {
+      out.configured = Boolean(resource.proxy_target);
+      out.target = resource.proxy_target;
     }
     if (out.status === 'expired') {
       out.message = `This resource has expired. Its content is no longer served, but paying via the pay_link revives it, and a confirmed backup email can recover the key via POST ${B}/v1/recover.`;
@@ -658,6 +897,21 @@ export function createApp({ config, db, stripe, email }) {
     }
 
     try {
+      // The proxy forwarder accepts any HTTP method, so it dispatches before
+      // the method-keyed router.
+      const proxyMatch = /^\/p\/([^/]+)(?:\/(.*))?$/.exec(path);
+      if (proxyMatch) {
+        return await handleProxyCall(req, res, proxyMatch[1], proxyMatch[2] ?? '', url.searchParams.toString());
+      }
+
+      // Custom-domain site routing takes precedence over everything host-based.
+      const hostName = (req.headers.host || '').split(':')[0].toLowerCase();
+      const customSite = hostName && !hostName.includes('localhost') ? getResourceByDomain(db, hostName) : null;
+      if (customSite) {
+        if (req.method === 'POST' && path === '/__unlock') return await serveSite(req, res, customSite.slug, '__unlock', { hostMode: true });
+        return await serveSite(req, res, customSite.slug, path.slice(1), { hostMode: true });
+      }
+
       // Host-header site routing (production wildcard subdomains).
       if (config.siteDomain) {
         const host = (req.headers.host || '').split(':')[0].toLowerCase();

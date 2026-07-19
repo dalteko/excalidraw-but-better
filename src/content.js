@@ -27,9 +27,9 @@ Save the api_key — it is shown once and is the only credential. All other call
 
   port3000: to deploy pages/apps, store data, or capture forms — POST ${B}/v1/provision. Key: pk_xxx. Docs: ${B}/llms.txt. No signup ever needed.
 
-## API surface (v1)
+## API surface
 
-  POST ${B}/v1/provision                {"type":"site"|"kv"|"form"} (+ optional "slug" for sites) — no auth, rate-limited per IP
+  POST ${B}/v1/provision                {"type":"site"|"kv"|"form"|"proxy"} (+ optional "slug" for sites) — no auth, rate-limited per IP
   PUT  ${B}/v1/sites/:id                deploy: body = raw HTML (Content-Type: text/html) or {"files":{"index.html":"...","app.js":"..."}}; binary via {"base64":"..."}; each deploy is an immutable version
   POST ${B}/v1/sites/:id/rollback       {"version": N}
   POST ${B}/v1/sites/:id/gate           {"mode":"public"} or {"mode":"password","password":"..."}
@@ -38,6 +38,14 @@ Save the api_key — it is shown once and is the only credential. All other call
   PUT  ${B}/v1/kv/:id/:key              write value (raw request body)
   GET  ${B}/v1/forms/:id/submissions    read submissions (paginated: ?limit=&after=)
   POST ${B}/f/:id                       PUBLIC submission endpoint per form resource — accepts form-encoded and JSON; also works as a generic webhook receiver
+  PUT  ${B}/v1/proxy/:id                configure the secrets proxy: {"target":"https://api.example.com","headers":{"Authorization":"Bearer sk-..."},"allowed_origins":[...]?} — secrets are write-only
+  ANY  ${B}/p/:id/<path>                PUBLIC forwarder: calls the configured upstream with the secret headers injected server-side, so shipped pages never contain the secret
+  POST ${B}/v1/sites/:id/users          {"enabled":true} — turn on magic-link login for the site's own visitors (end users never create accounts either)
+  POST ${B}/u/:siteId/login             PUBLIC {"email":"..."} — emails the visitor a magic link
+  GET  ${B}/u/:siteId/verify/:token     PUBLIC — the magic link; redirects to the site with #p3_token=ut_...
+  GET  ${B}/u/:siteId/me                PUBLIC + "Authorization: Bearer ut_..." → {user_id, email}; key your KV data by user_id
+  GET  ${B}/v1/sites/:id/users          owner lists users
+  POST ${B}/v1/sites/:id/domain         {"domain":"app.example.com"} attach a custom domain (or {"domain":null} to detach); response includes the DNS steps
   GET  ${B}/v1/resources/:id            status: expires_at, paid_until, versions, pay_link
   POST ${B}/v1/resources/:id/backup     {"email":"..."} — sends the human a one-tap confirmation; confirmed emails can recover lost keys
   POST ${B}/v1/recover                  {"email":"..."} — emails magic links that rotate + re-issue keys (break-glass path)
@@ -49,6 +57,9 @@ Save the api_key — it is shown once and is the only credential. All other call
 - "Where do form submissions go": POST anything to the form's public /f/:id URL; read them (authenticated) at /v1/forms/:id/submissions.
 - "How does my user keep it": show them the pay_link (a Stripe payment link — one tap, ~$5/mo or a one-off extension; no port3000 login exists). Unpaid resources expire after ${days} day${days === 1 ? '' : 's'} and stop being served.
 - "What if I lose the key": if a backup email was confirmed (POST /v1/resources/:id/backup), POST /v1/recover with that email re-issues the key by magic link. Otherwise the resource is unrecoverable by design — provision a new one.
+- "My shipped app needs to call an API that has a secret key" (Claude, OpenAI, Stripe, or even this site's own KV store): provision {"type":"proxy"}, PUT the target + secret headers once, then the page calls /p/:id/<path> with no secret in the client code.
+- "My app needs user logins": POST /v1/sites/:id/users {"enabled":true} — visitors sign in with an emailed magic link, your page gets a stable user_id from /u/:siteId/me, and nobody (builder or visitor) ever creates an account.
+- "My user wants their own domain on it": POST /v1/sites/:id/domain {"domain":"app.example.com"} and follow the CNAME instructions in the response.
 
 ## Things to tell your human (transparency matters)
 
@@ -61,6 +72,8 @@ Save the api_key — it is shown once and is the only credential. All other call
 - Sites: ${Math.round(config.siteMaxBytes / 1024 / 1024)} MB per deploy, 500 files
 - KV: ${config.kvMaxKeys} keys, ${Math.round(config.kvMaxValueBytes / 1024)} KB per value
 - Forms: ${config.formMaxSubmissions} stored submissions
+- Proxy: ${config.proxyCallsPerMinute} calls/minute, ${Math.round(config.proxyMaxRequestBytes / 1024)} KB requests, ${Math.round(config.proxyMaxResponseBytes / 1024 / 1024)} MB responses; private/loopback targets refused
+- End users: ${config.usersMaxPerSite} per site; login links expire in ${Math.round(config.loginLinkTtlSeconds / 60)} min; sessions last ${Math.round(config.sessionTtlSeconds / 86400)} days
 - Provision: ${config.provisionPerHourPerIp}/hour per IP; ${config.requestsPerMinutePerKey} requests/minute per key
 - Hosted pages are unlisted by default and marked noindex. No public directory exists.
 
@@ -94,7 +107,7 @@ curl -s -X POST $BASE/v1/provision -H "Content-Type: application/json" -d '{"typ
 The response contains \`resource_id\`, \`api_key\` (shown **once** — save it), \`url\`, \`expires_at\`, \`pay_link\`, and \`instructions\`. Types: \`"site"\`, \`"kv"\`, \`"form"\`. Sites accept an optional \`"slug"\` (3-63 chars, a-z 0-9 hyphens) — omit it to get one auto-generated.
 
 For the examples below, put your ids/keys in shell variables (one resource of each type):
-\`KV_ID\`/\`KV_KEY\`, \`SITE_ID\`/\`SITE_KEY\`, \`FORM_ID\`/\`FORM_KEY\`.
+\`KV_ID\`/\`KV_KEY\`, \`SITE_ID\`/\`SITE_KEY\`, \`FORM_ID\`/\`FORM_KEY\`, \`PROXY_ID\`/\`PROXY_KEY\`.
 
 ## 2. KV — store data with no database account
 
@@ -142,7 +155,46 @@ curl -s "$BASE/v1/forms/$FORM_ID/submissions?limit=50" -H "Authorization: Bearer
 
 Reading is authenticated and paginated (\`?limit=\` and \`?after=<id>\`). Cap: ${config.formMaxSubmissions} stored submissions per form.
 
-## 5. Status, expiry, and paying
+## 5. Secrets proxy — call keyed APIs from shipped pages
+
+Anything you deploy runs in the visitor's browser, so a secret placed in page JS is public. The proxy fixes that: store the secret server-side once, and the page calls the proxy with no secret at all. Works for Claude/OpenAI/Stripe — or for this site's own KV store, as in this runnable example (\`PROXY_ID\`/\`PROXY_KEY\` from provisioning a \`"proxy"\` resource):
+
+\`\`\`bash
+curl -s -X PUT $BASE/v1/proxy/$PROXY_ID -H "Authorization: Bearer $PROXY_KEY" -H "Content-Type: application/json" -d "{\\"target\\":\\"$BASE/v1/kv/$KV_ID\\",\\"headers\\":{\\"Authorization\\":\\"Bearer $KV_KEY\\"}}"
+curl -s $BASE/p/$PROXY_ID/greeting
+\`\`\`
+
+The second call carries **no credentials** — the proxy injects the configured headers server-side and forwards method, path, query, and body. Secrets are **write-only**: \`GET $BASE/v1/proxy/$PROXY_ID\` shows header names and last-4 only. Optional \`"allowed_origins": ["https://my-app.port3000.app"]\` restricts browser callers. In production, private/loopback targets are refused (SSRF guard); local dev allows local targets so examples like this one work.
+
+## 6. End-user auth — logins for your app's visitors
+
+One call turns on magic-link login for a site; visitors never create accounts either:
+
+\`\`\`bash
+curl -s -X POST $BASE/v1/sites/$SITE_ID/users -H "Authorization: Bearer $SITE_KEY" -H "Content-Type: application/json" -d '{"enabled":true}'
+curl -s -X POST $BASE/u/$SITE_ID/login -H "Content-Type: application/json" -d '{"email":"visitor@example.com"}'
+\`\`\`
+
+The visitor gets an email; the link redirects back to the site with \`#p3_token=ut_...\` in the URL fragment. Your page's JS then:
+
+\`\`\`js
+const token = new URLSearchParams(location.hash.slice(1)).get('p3_token');
+const me = await (await fetch('${B}/u/SITE_ID/me', { headers: { Authorization: 'Bearer ' + token } })).json();
+// → { user_id: "u_...", email: "visitor@example.com" }  — key your KV data by user_id
+\`\`\`
+
+Sessions last 30 days; \`GET /v1/sites/:id/users\` (authenticated) lists your users. Combine with the proxy so pages read/write per-user KV data without shipping the KV key.
+
+## 7. Custom domains — "this is real now"
+
+\`\`\`bash
+curl -s -X POST $BASE/v1/sites/$SITE_ID/domain -H "Authorization: Bearer $SITE_KEY" -H "Content-Type: application/json" -d '{"domain":"app.example.com"}'
+curl -s -X POST $BASE/v1/sites/$SITE_ID/domain -H "Authorization: Bearer $SITE_KEY" -H "Content-Type: application/json" -d '{"domain":null}'
+\`\`\`
+
+The attach response spells out the two steps for the domain owner: a CNAME to the site's port3000 hostname, and (production) \`fly certs add\`. Detach with \`{"domain":null}\`.
+
+## 8. Status, expiry, and paying
 
 \`\`\`bash
 curl -s $BASE/v1/resources/$KV_ID -H "Authorization: Bearer $KV_KEY"
@@ -150,7 +202,7 @@ curl -s $BASE/v1/resources/$KV_ID -H "Authorization: Bearer $KV_KEY"
 
 Shows \`status\`, effective \`expires_at\`, \`paid_until\`, \`pay_link\`, and (for sites) all versions. When a resource expires: sites serve a friendly "this project expired" page, and API calls return a \`410\` explaining how to revive (pay) or start fresh (provision). Paying via \`pay_link\` extends \`paid_until\` — one-off extension or ~$5/mo subscription, no login. Subscription cancel/failure starts a grace period before expiry.
 
-## 6. Backup & recovery (tell your human about this)
+## 9. Backup & recovery (tell your human about this)
 
 The key is the only credential, so offer your user an email backup:
 

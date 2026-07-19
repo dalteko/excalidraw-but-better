@@ -59,14 +59,51 @@ CREATE TABLE IF NOT EXISTS email_tokens (
   created_at INTEGER NOT NULL,
   used INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS users (
+  site_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  email TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (site_id, email)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_id ON users (site_id, user_id);
+CREATE TABLE IF NOT EXISTS user_tokens (
+  token_hash TEXT PRIMARY KEY,
+  site_id TEXT NOT NULL,
+  user_id TEXT,                   -- null for login tokens (user may not exist yet)
+  email TEXT NOT NULL,
+  purpose TEXT NOT NULL,          -- 'login' (magic link) | 'session'
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0
+);
 `;
+
+// Tier 2 columns, added via guarded ALTER TABLE so existing v1 data dirs
+// keep working (SQLite has no ADD COLUMN IF NOT EXISTS).
+const RESOURCE_MIGRATIONS = {
+  proxy_target: 'TEXT',
+  proxy_headers: 'TEXT',           // JSON {name: secretValue} — write-only via API
+  proxy_origins: 'TEXT',           // JSON array of allowed Origin values
+  users_enabled: 'INTEGER NOT NULL DEFAULT 0',
+  custom_domain: 'TEXT',
+};
 
 export function openDb(dataDir) {
   mkdirSync(dataDir, { recursive: true });
   const db = new DatabaseSync(join(dataDir, 'port3000.db'));
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
+  const existing = new Set(db.prepare('PRAGMA table_info(resources)').all().map((c) => c.name));
+  for (const [col, type] of Object.entries(RESOURCE_MIGRATIONS)) {
+    if (!existing.has(col)) db.exec(`ALTER TABLE resources ADD COLUMN ${col} ${type}`);
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_custom_domain ON resources (custom_domain)');
   return db;
+}
+
+export function getResourceByDomain(db, domain) {
+  return db.prepare('SELECT * FROM resources WHERE custom_domain = ?').get(domain) ?? null;
 }
 
 export function getResource(db, id) {

@@ -19,6 +19,11 @@ const TYPE_HOWTO = {
   form: (config, r) =>
     `Point any HTML form (or webhook) at ${r.url} — it accepts form-encoded and JSON POSTs with no auth. ` +
     `Read submissions with: GET ${config.baseUrl}/v1/forms/${r.resource_id}/submissions (authenticated).`,
+  proxy: (config, r) =>
+    `Configure the upstream once: PUT ${config.baseUrl}/v1/proxy/${r.resource_id} with ` +
+    `{"target":"https://api.example.com","headers":{"Authorization":"Bearer <the secret>"}} (authenticated). ` +
+    `Then shipped pages call ${r.url}/<path> with NO secret — the configured headers are injected server-side. ` +
+    `The secret is write-only: it can be replaced but never read back.`,
 };
 
 export function provisionInstructions(config, r) {

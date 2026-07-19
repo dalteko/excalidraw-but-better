@@ -68,6 +68,12 @@ Plus exactly what the primitives need: `site_versions` (immutable file snapshots
 - **CORS is `*` on the API** — deployed client-side apps (site at `<slug>.port3000.app`) must call the API (`port3000.app`) cross-origin; keys are bearer tokens, not cookies, so permissive CORS adds no CSRF surface.
 - **Admin surface** is an env-var-protected endpoint pair (`POST /v1/admin/takedown`, `GET /v1/admin/flagged`) rather than any dashboard, per the no-dashboards rule.
 
+Tier 2 decisions:
+
+- **Proxy is a 4th resource type** (not a per-site setting): it gets its own key, pay link, and expiry like everything else, and one proxy can serve many sites. Secrets are **write-only** — stored in the resource row, surfaced only as header names + last-4. Client `Authorization`/`Cookie`/`Host` are never forwarded upstream; only a small header whitelist passes each way. SSRF guard at *configuration* time (DNS-resolve the target, refuse private/loopback ranges) — defaults open in dev (local upstreams are the point), closed in live mode, `PROXY_ALLOW_PRIVATE_TARGETS` overrides.
+- **End-user auth lives on site resources** (`users_enabled` flag) since the site is the app container. Login = emailed magic link → 302 back to the site with `#p3_token=ut_...` in the URL fragment (fragments don't hit servers or logs) → page calls `/u/:siteId/me`. User ids are stable per (site, email); session tokens are CSPRNG, stored hashed, 30-day TTL; magic links are single-use, 15-minute TTL. No passwords anywhere, and neither builders nor their visitors ever create port3000 accounts.
+- **Custom domains** are a column + a unique index: Host-header lookup checks custom domains before the wildcard, so the same serving path handles both. TLS for custom domains is host-level (`fly certs add`), documented in the attach response rather than automated in v1.
+
 ## Scaling seams (when needed, not before)
 
 - RateLimiter → Redis; SQLite → litestream backup first, Postgres only if write volume demands it; site files → object storage keyed by content hash. Each is one module behind an existing interface.

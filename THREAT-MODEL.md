@@ -55,7 +55,25 @@ Mass provisioning to bloat storage or the Stripe account.
 
 **Deferred:** global provisioning circuit-breaker, per-ASN limits.
 
-### 6. Payment abuse
+### 6. Proxy abuse (Tier 2)
+The secrets proxy is a public path that spends someone's upstream quota, and a proxy configuration is an outbound request forger.
+
+**v1 mitigations**
+- **SSRF:** targets are DNS-resolved at configuration time and refused if any address is private/loopback/link-local (cloud metadata IPs included) in live mode; only http(s) schemes; redirects are not followed. Dev mode relaxes this deliberately for local upstreams.
+- **Quota burn:** per-proxy and per-IP rate limits, request/response size caps, upstream timeout; optional `allowed_origins` restricts browser callers; the builder can rotate the upstream secret at its provider any time (port3000 never needs the old one).
+- **Secret custody:** secrets are write-only through the API (names + last-4 on read), never forwarded to browsers, never logged. Honest limitation: they are stored at rest in SQLite unencrypted — an at-rest encryption key adds little while the key must live beside the DB on the same host; noted as a deliberate v1 trade-off.
+- Client `Authorization`/`Cookie` headers are never forwarded upstream, so a proxy cannot be used to replay a visitor's credentials.
+
+**Deferred:** per-proxy spend/call budgets, target allow-list presets (Claude/OpenAI/Stripe), DNS re-resolution pinning between config-time check and call-time (TOCTOU rebinding), response-content scanning.
+
+### 7. Login-email abuse (Tier 2)
+The magic-link sender could be used to spam arbitrary inboxes, and login flows leak information if built carelessly.
+
+**v1 mitigations:** per-IP login rate limit; per-site user cap pauses *new* sign-ins at the cap; magic links are single-use with a 15-minute TTL; session tokens stored hashed; generic responses (no account/email enumeration); emails identify the requesting site and say "ignore if unexpected"; disabling users on a site kills its whole auth surface immediately.
+
+**Deferred:** per-target-email cooldowns, domain-level blocklists, signed sender alignment monitoring.
+
+### 8. Payment abuse
 Card testing against payment links; chargebacks.
 
 **v1 posture:** payments run entirely on Stripe (Radar handles card testing); policy per PRD — chargeback on a resource → expire it, move on. No card data ever touches this codebase.

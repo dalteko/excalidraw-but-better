@@ -52,6 +52,22 @@ test('every reachable error path is prompt-shaped', async () => {
     'webhook in dev mode': () => api(s.base, 'POST', '/v1/webhooks/stripe', { json: { type: 'invoice.paid' } }),
     'simulate bad event': () => api(s.base, 'POST', '/dev/stripe/simulate', { json: { resource_id: kv.resource_id, event: 'jackpot' } }),
     'admin without token': () => api(s.base, 'POST', '/v1/admin/takedown', { json: { resource_id: kv.resource_id } }),
+    'proxy call unconfigured': async () => {
+      const p = await provision(s.base, 'proxy');
+      return api(s.base, 'GET', `/p/${p.resource_id}/x`);
+    },
+    'proxy bad target': async () => {
+      const p = await provision(s.base, 'proxy');
+      return api(s.base, 'PUT', `/v1/proxy/${p.resource_id}`, { key: p.api_key, json: { target: 'not a url' } });
+    },
+    'login where users disabled': () => api(s.base, 'POST', `/u/${site.resource_id}/login`, { json: { email: 'x@example.com' } }),
+    'me without token': async () => {
+      const enabled = await provision(s.base, 'site');
+      await api(s.base, 'POST', `/v1/sites/${enabled.resource_id}/users`, { key: enabled.api_key, json: { enabled: true } });
+      return api(s.base, 'GET', `/u/${enabled.resource_id}/me`);
+    },
+    'users toggle bad body': () => api(s.base, 'POST', `/v1/sites/${site.resource_id}/users`, { key: site.api_key, json: { enabled: 'yes' } }),
+    'domain invalid': () => api(s.base, 'POST', `/v1/sites/${site.resource_id}/domain`, { key: site.api_key, json: { domain: '!!' } }),
   };
 
   for (const [name, run] of Object.entries(cases)) {

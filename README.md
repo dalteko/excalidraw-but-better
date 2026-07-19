@@ -23,13 +23,14 @@ curl -X POST http://localhost:3000/v1/provision -H "Content-Type: application/js
 - Dev billing simulator: `POST /dev/stripe/simulate` (pay links point at `/dev/pay/:id`)
 - Dev email outbox: http://localhost:3000/dev/outbox
 
-## Try the demo
+## Try the demos
 
 ```
-npm run demo
+npm run demo     # Tier 1: KV + live dashboard + form, with URLs + elapsed time
+npm run demo2    # Tier 2: secrets proxy + magic-link end-user login
 ```
 
-Provisions a KV store, writes data, deploys a live dashboard that reads it, provisions a form, submits to it — and prints the URLs and total elapsed time (target: well under 30 seconds).
+`demo.sh` provisions a KV store, writes data, deploys a live dashboard that reads it, provisions a form, and submits to it. `demo2.sh` ships an app that reads its data **through the secrets proxy** (no key in the page) and signs a visitor in via an emailed magic link — fully offline, using the dev outbox as the inbox. Both verify their results and print total elapsed time (target: well under 30 seconds; measured ~0.5 s each).
 
 ## Test
 
@@ -57,6 +58,7 @@ Everything is env vars, all documented in [.env.example](.env.example). With not
 | [THREAT-MODEL.md](THREAT-MODEL.md) | Abuse cases, day-one mitigations, deferrals |
 | [TESTPLAN.md](TESTPLAN.md) | The live-session tests that need real accounts (cold-agent test, Stripe test mode, …) |
 | [GOAL.md](GOAL.md) | The build brief + PRD this v1 was built from |
+| [GOAL-TIER2.md](GOAL-TIER2.md) | The Tier 2 brief (secrets proxy, end-user auth, custom domains) |
 | `src/` | The whole backend (~1500 lines, zero dependencies) |
 | `test/` | The automated suite |
 | [demo.sh](demo.sh) | The <30s ask-to-live-URL demo |

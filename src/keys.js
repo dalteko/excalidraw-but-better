@@ -22,12 +22,22 @@ export function generateApiKey() {
 }
 
 export function generateResourceId(type) {
-  const prefix = { site: 'site', kv: 'kv', form: 'form' }[type] ?? 'res';
+  const prefix = { site: 'site', kv: 'kv', form: 'form', proxy: 'proxy' }[type] ?? 'res';
   return `${prefix}_${randomString(16)}`;
 }
 
 export function generateToken() {
   return randomString(32);
+}
+
+// End-user credentials (Tier 2): session tokens handed to builders' apps,
+// and stable per-site user ids.
+export function generateUserToken() {
+  return `ut_${randomString(28)}`;
+}
+
+export function generateUserId() {
+  return `u_${randomString(12)}`;
 }
 
 export function hashKey(key) {
